@@ -211,12 +211,12 @@ describe('getAuthCookie', () => {
       },
     ).then(
       () => undefined,
-      (e: unknown) => e as Error,
+      (e: unknown) => e,
     );
 
-    assert.ok(err, 'expected the bad password to be rejected');
+    assert.ok(err instanceof UserError, 'expected the bad password to be rejected');
     assert.ok(!err.message.includes(password), 'the message must not contain the password');
-    assert.ok(!((err as UserError).hint ?? '').includes(password), 'nor the hint');
+    assert.ok(!(err.hint ?? '').includes(password), 'nor the hint');
     assert.ok(
       logged.every((l) => !l.includes(password)),
       `no log line may contain the password, got ${JSON.stringify(logged)}`,
