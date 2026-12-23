@@ -3,8 +3,13 @@ name: PR title
 # The PR title becomes the squashed commit message, and release-please derives the
 # next version from it. A title that does not parse means a release that silently
 # does not happen, so it is validated before merge rather than discovered after.
+#
+# `pull_request`, not `pull_request_target`: GitHub blocks the latter on public
+# repositories by default, so the workflow never started and this required check
+# left every PR unmergeable. Reading a title needs no write token and no secrets, so
+# the unprivileged trigger is enough, for Dependabot too.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
