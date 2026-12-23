@@ -1,0 +1,8 @@
+{
+  "name": "iobroker-sync-release-tools",
+  "description": "The npm that release.yml publishes with. A manifest of its own so that Dependabot keeps it current.",
+  "private": true,
+  "dependencies": {
+    "npm": "11.21.3"
+  }
+}

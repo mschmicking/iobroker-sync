@@ -57,6 +57,22 @@ updates:
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
 
+  # The npm that release.yml publishes with. No lockfile there on purpose: npm bundles
+  # its own dependencies, so an exact version already pins everything, while a lockfile
+  # would raise alerts for bundled packages that nobody here can update.
+  - package-ecosystem: npm
+    directory: /.github/release-tools
+    schedule:
+      interval: weekly
+      day: monday
+    # ci, not fix: it never reaches a user's machine and must not trigger a release.
+    commit-message:
+      prefix: 'ci(deps)'
+    ignore:
+      # A new npm major may need a newer Node than the release job runs.
+      - dependency-name: 'npm'
+        update-types: ['version-update:semver-major']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
