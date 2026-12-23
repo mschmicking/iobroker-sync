@@ -137,6 +137,52 @@ describe('init config and secrets', () => {
     }
   });
 
+  it('refuses a url carrying a password, and writes nothing', async () => {
+    const project = await makeTempProject();
+    try {
+      const { log, captured } = makeCapturingLogger();
+      await assert.rejects(
+        () =>
+          runInit(
+            project.root,
+            { url: 'http://admin:sup3r-s3cret@127.0.0.1:1', interactive: false },
+            log,
+          ),
+        (err: unknown) => {
+          assert.ok(err instanceof UserError);
+          assert.doesNotMatch(`${err.message} ${err.hint ?? ''}`, /sup3r-s3cret/);
+          return true;
+        },
+      );
+
+      assert.doesNotMatch(JSON.stringify(captured), /sup3r-s3cret/);
+      await assert.rejects(() => fs.access(path.join(project.root, '.iobroker-sync.json')));
+    } finally {
+      await project.cleanup();
+    }
+  });
+
+  it('refuses a script root outside the project before creating anything', async () => {
+    const project = await makeTempProject();
+    // Nested, so the escape target is still inside the temp project and gets cleaned up.
+    const root = path.join(project.root, 'nested');
+    await fs.mkdir(root);
+    try {
+      for (const scriptRoot of ['../outside', path.join(project.root, 'outside')]) {
+        const { log } = makeCapturingLogger();
+        await assert.rejects(
+          () => runInit(root, { url: DEAD_URL, scriptRoot, interactive: false }, log),
+          UserError,
+        );
+      }
+
+      await assert.rejects(() => fs.access(path.join(project.root, 'outside')));
+      assert.deepEqual(await fs.readdir(root), [], 'no config and no directory may be left behind');
+    } finally {
+      await project.cleanup();
+    }
+  });
+
   it('records allowSelfSigned so an https instance can be reached at all', async () => {
     const project = await makeTempProject();
     try {

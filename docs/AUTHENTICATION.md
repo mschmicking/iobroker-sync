@@ -27,6 +27,10 @@ fails immediately rather than on the next command. `iob-sync logout` removes it.
 goes to `~/.config/iobroker-sync/credentials.json`, mode `0600` inside a `0700`
 directory, keyed by URL and username so several instances can be used from one machine.
 
+That includes the URL: since 2.0.0 a `url` such as `http://admin:password@host` is refused.
+Remove everything between `//` and `@`, put the name in `username`, and run
+`iob-sync login`. If that file was ever committed, change the password.
+
 Override the location with `IOBROKER_SYNC_CREDENTIALS` — the test suite does this so it
 never touches a real store.
 

@@ -38,15 +38,19 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
+      # Exact, and no install scripts: this job holds the OIDC identity that npm accepts
+      # as the publisher, so nothing unreviewed should run in it. The version lives in a
+      # package.json rather than here because Dependabot only updates what it can parse.
       - name: Ensure an npm new enough for trusted publishing
         run: |
-          npm install -g npm@^11
-          npm --version
+          WANTED=$(node -p "require('./.github/release-tools/package.json').dependencies.npm")
+          npm install -g --ignore-scripts "npm@$WANTED"
+          test "$(npm --version)" = "$WANTED"
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       - name: Typecheck
-        run: npx tsc -p tsconfig.json --noEmit
+        run: npx --no-install tsc -p tsconfig.json --noEmit
 
       - name: Test
         run: npm test

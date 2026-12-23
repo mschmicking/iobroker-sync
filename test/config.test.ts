@@ -96,6 +96,33 @@ describe('loadConfig', () => {
     await expectUserError(() => loadConfig(project.root), /invalid "url"/i);
   });
 
+  it('rejects credentials in the url without repeating the password', async () => {
+    // The last one does not parse (port out of range), which takes a different path.
+    for (const url of [
+      'http://admin:sup3r-s3cret@iobroker.local:8081',
+      'https://:sup3r-s3cret@iobroker.local',
+      'http://admin:sup3r-s3cret@iobroker.local:99999',
+    ]) {
+      await writeRawConfig(project.root, JSON.stringify(testConfig({ url })));
+
+      await assert.rejects(
+        () => loadConfig(project.root),
+        (err: unknown) => {
+          assert.ok(err instanceof UserError, `expected UserError, got ${String(err)}`);
+          assert.match(err.message, /"url"/);
+          assert.doesNotMatch(`${err.message} ${err.hint ?? ''}`, /sup3r-s3cret/);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('rejects a username in the url even without a password', async () => {
+    await writeRawConfig(project.root, JSON.stringify(testConfig({ url: 'http://admin@host/' })));
+
+    await expectUserError(() => loadConfig(project.root), /must not contain a username/i);
+  });
+
   it('rejects an absolute scriptRoot', async () => {
     await writeRawConfig(project.root, JSON.stringify(testConfig({ scriptRoot: '/etc' })));
 
