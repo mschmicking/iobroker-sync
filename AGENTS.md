@@ -210,6 +210,9 @@ pulls the rest" in `test/commands-sync.test.ts`.
 The password must never reach the project directory, argv, or a log line:
 
 - `.iobroker-sync.json` holds the **username only**. It lives in the user's git repo.
+  A `url` with embedded credentials (`http://user:password@host`) is refused by
+  `validateUrl` for the same reason, and because the url is printed by most commands.
+  The error must not repeat it.
 - There is deliberately **no `--password <value>` flag** — argv is readable by any
   local process via `ps` and is kept in shell history. Only `--password-stdin`,
   `IOBROKER_PASSWORD`, the saved store, or a hidden prompt.

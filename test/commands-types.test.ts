@@ -172,6 +172,25 @@ describe('types', () => {
     }
   });
 
+  it('rejects a body of blank lines without hanging on it', async () => {
+    const project = await makeTempProject();
+    try {
+      const blank = '\n'.repeat(1024 * 1024);
+      const { log, captured } = makeCapturingLogger();
+      const started = Date.now();
+      await withStubbedFetch(new Response(blank, { status: 200 }), async () => {
+        await setupTypes(project.root, 'scripts', {}, log);
+      });
+
+      // Milliseconds when linear, minutes when quadratic: the margin is for a busy
+      // machine and does not need to be tight to tell the two apart.
+      assert.ok(Date.now() - started < 5000, 'the check must be linear in the body size');
+      assert.ok(captured.warn.some((l) => /not a TypeScript declaration file/i.test(l)));
+    } finally {
+      await project.cleanup();
+    }
+  });
+
   it('says what is missing rather than failing when offline and nothing is cached', async () => {
     const project = await makeTempProject();
     try {

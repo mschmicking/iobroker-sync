@@ -19,13 +19,22 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
+/**
+ * Hides everything in front of the last `@`. Only for urls that did not parse, where
+ * there is no reliable way to tell which part was meant to be the password.
+ */
+function redactUserinfo(url: string): string {
+  const at = url.lastIndexOf('@');
+  return at === -1 ? url : `***${url.slice(at)}`;
+}
+
 function validateUrl(url: string): void {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw new UserError(
-      `Invalid "url" in config: "${url}"`,
+      `Invalid "url" in config: "${redactUserinfo(url)}"`,
       'Use a full URL including scheme, e.g. "https://iobroker.local:8081".',
     );
   }
@@ -33,6 +42,18 @@ function validateUrl(url: string): void {
     throw new UserError(
       `Config "url" must use http or https, got "${parsed.protocol.replace(/:$/, '')}".`,
       'Use a full URL including scheme, e.g. "https://iobroker.local:8081".',
+    );
+  }
+  // This file lives in the user's git repo and the url is printed by half the commands,
+  // so `http://user:password@host` would put the password in both. Refused rather than
+  // stripped: neither the login nor the websocket ever used these credentials, so
+  // accepting them silently would only hide that. The url is not repeated here.
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new UserError(
+      `Config "url" must not contain a username or password (host "${parsed.host}").`,
+      'Remove everything between "//" and "@". Put the name in "username" ' +
+        '(`iob-sync init --username <name>`) and save the password with `iob-sync login`. ' +
+        'If the url was ever committed, change that password.',
     );
   }
 }
@@ -51,7 +72,7 @@ const SCRIPT_ROOT_HINT =
   `${CONFIG_FILENAME}), e.g. "scripts". To keep scripts somewhere else, run ` +
   '`iob-sync init` in that folder instead, or use `iob-sync -C <dir>` to work there.';
 
-function validateScriptRoot(scriptRoot: string): void {
+export function validateScriptRoot(scriptRoot: string): void {
   if (path.isAbsolute(scriptRoot) || /^[a-zA-Z]:[\\/]/.test(scriptRoot)) {
     throw new UserError(
       `Config "scriptRoot" must be relative, got the absolute path "${scriptRoot}".`,

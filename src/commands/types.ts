@@ -34,9 +34,13 @@ const MAX_DTS_BYTES = 2 * 1024 * 1024;
  * and `res.ok` cannot tell that from the real file. Writing a login page over a
  * working javascript.d.ts breaks every script in the editor and presents as a
  * TypeScript problem, so check what arrived before it goes near the disk.
+ *
+ * `[ \t]*` rather than `\s*`: the latter also matches newlines, so with the `m` flag
+ * every blank line restarts a scan over all the following ones. That is quadratic, and
+ * a body of nothing but newlines just under the size limit would hang the command.
  */
 function looksLikeDeclarationFile(text: string): boolean {
-  return /^\s*declare\s/m.test(text);
+  return /^[ \t]*declare\s/m.test(text);
 }
 
 const GLOBAL_DTS_CONTENT = `export {};

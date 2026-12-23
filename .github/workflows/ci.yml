@@ -25,7 +25,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
 
-      - run: npm ci
+      # No dependency needs an install script here, so none gets to run one.
+      - run: npm ci --ignore-scripts
 
       - name: Lint
         run: npm run lint
@@ -34,7 +35,7 @@ jobs:
         run: npm run format:check
 
       - name: Typecheck
-        run: npx tsc -p tsconfig.json --noEmit
+        run: npx --no-install tsc -p tsconfig.json --noEmit
 
       - name: Test
         run: npm test
@@ -68,7 +69,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       # Runtime dependencies only: a dev-only advisory should not block a release,
       # but anything reaching a user's machine should.
       - name: Audit production dependencies

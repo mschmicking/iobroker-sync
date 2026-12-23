@@ -13,7 +13,7 @@ import { AdminObjectsApi } from '../client/objects';
 import { getAuthCookie } from '../client/auth';
 import { AdminSocketClient } from '../client/socket';
 import { ensureTrustedCertificate } from '../client/tls';
-import { defaultConfig, writeConfig } from '../config';
+import { defaultConfig, validateScriptRoot, writeConfig } from '../config';
 import { CONFIG_FILENAME, Config, Logger, STATE_DIR, UserError } from '../types';
 import { isInteractive, promptText, promptYesNo } from '../prompt';
 import { setupTypes } from './types';
@@ -195,6 +195,11 @@ export async function runInit(cwd: string, rawOpts: InitOptions, log: Logger): P
   if (opts.allowSelfSigned !== undefined) {
     config.allowSelfSigned = opts.allowSelfSigned;
   }
+
+  // Before the mkdir, not left to the next `loadConfig`: `--script-root ../x` used to
+  // create a directory outside the project and report success, leaving behind a config
+  // that every later command refused to load.
+  validateScriptRoot(config.scriptRoot);
 
   await fs.mkdir(path.join(root, config.scriptRoot), { recursive: true });
   // The config is written to the repo, so it deliberately carries no password —
