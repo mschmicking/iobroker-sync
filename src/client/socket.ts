@@ -110,7 +110,7 @@ export class AdminSocketClient implements SocketClient {
   }
 
   get connected(): boolean {
-    return this.ready && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    return this.ready && this.ws?.readyState === WebSocket.OPEN;
   }
 
   connect(): Promise<void> {
