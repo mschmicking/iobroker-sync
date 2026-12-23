@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2](https://github.com/mschmicking/iobroker-sync/compare/v1.3.1...v1.3.2) (2026-12-23)
+
+
+### Fixed
+
+* **deps:** bump ws to 8.23.4 to close its denial-of-service advisories ([#45](https://github.com/mschmicking/iobroker-sync/issues/45)) ([d5229ea](https://github.com/mschmicking/iobroker-sync/commit/d5229ea536574f9efbd647720086dd343b086a2c))
+
 ## [1.3.1](https://github.com/mschmicking/iobroker-sync/compare/v1.3.0...v1.3.1) (2026-08-30)
 
 
