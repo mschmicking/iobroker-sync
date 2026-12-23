@@ -10,6 +10,10 @@
 
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 import { FakeAdminServer } from './fake-server';
 import {
@@ -28,7 +32,7 @@ import {
 import { remove } from '../src/commands/remove';
 import { rename } from '../src/commands/rename';
 import { move } from '../src/commands/move';
-import { ScriptObject, UserError } from '../src/types';
+import { CommandContext, ScriptObject, UserError } from '../src/types';
 
 const SOURCE = "on('x', () => log('hello'));\n";
 
@@ -294,6 +298,107 @@ describe('destructive commands', () => {
 
     assert.ok(server.getObject('script.js.common.target'), 'original must survive');
     assert.deepEqual(await listTrash(project.root), []);
+  });
+
+  // -------------------------------------------------------------------------
+  // rename / move: the local side
+  // -------------------------------------------------------------------------
+
+  const PRECIOUS = "log('never pushed');\n";
+
+  const relocations = [
+    {
+      name: 'rename',
+      run: (ctx: CommandContext, opts: { yes?: boolean }) =>
+        rename(ctx, 'script.js.common.target', 'renamed', opts),
+      newId: 'script.js.common.renamed',
+      newPath: 'common/renamed.ts',
+    },
+    {
+      name: 'move',
+      run: (ctx: CommandContext, opts: { yes?: boolean }) =>
+        move(ctx, 'script.js.common.target', 'elsewhere', opts),
+      newId: 'script.js.elsewhere.target',
+      newPath: 'elsewhere/target.ts',
+    },
+  ];
+
+  for (const { name, run, newId, newPath } of relocations) {
+    it(`${name} refuses when a local file is in the way, before touching the server`, async () => {
+      await writeLocal(project, newPath, PRECIOUS);
+
+      const t = await makeContext(port, project);
+      // With and without --yes: a preview promising something that would then be
+      // refused is no preview.
+      for (const opts of [{}, { yes: true }]) {
+        await assert.rejects(
+          () => run(t.ctx, opts),
+          (err: unknown) => err instanceof UserError && err.message.includes('already exists'),
+        );
+      }
+      await t.close();
+
+      assert.equal(await readLocal(project, newPath), PRECIOUS, 'the file must survive');
+      assert.equal(await readLocal(project, 'common/target.ts'), SOURCE);
+      assert.ok(server.getObject('script.js.common.target'), 'original must survive');
+      assert.equal(server.getObject(newId), null, 'no copy may be left behind');
+      assert.deepEqual(await listTrash(project.root), []);
+    });
+
+    it(`${name} leaves both files alone when one appears while it is running`, async () => {
+      // The destination folder exists already, so the copy is the next setObject.
+      server.seed([
+        { _id: 'script.js.elsewhere', type: 'channel', common: { name: 'elsewhere' }, native: {} },
+      ]);
+      await writeLocal(project, 'elsewhere/unrelated.ts', SOURCE);
+      server.corruptNextSetObject((obj) => {
+        writeFileSync(path.join(project.scriptRoot, newPath), PRECIOUS, 'utf8');
+        return obj;
+      });
+
+      const t = await makeContext(port, project);
+      await run(t.ctx, { yes: true });
+      await t.close();
+
+      assert.ok(server.getObject(newId), 'the server side is already done by then');
+      assert.equal(await readLocal(project, newPath), PRECIOUS, 'the file must survive');
+      assert.equal(await readLocal(project, 'common/target.ts'), SOURCE);
+      assert.ok(t.captured.warn.some((w) => w.includes('Could not move local file')));
+
+      // Pointing at newPath would make the next push upload the unrelated file.
+      const manifest = await readManifest(project.root);
+      assert.equal(manifest.entries[newId]?.path, 'common/target.ts');
+      assert.equal(manifest.entries['script.js.common.target'], undefined);
+    });
+
+    it(`${name} still works when the local copy is already gone`, async () => {
+      await fs.rm(path.join(project.scriptRoot, 'common/target.ts'));
+
+      const t = await makeContext(port, project);
+      await run(t.ctx, { yes: true });
+      await t.close();
+
+      assert.ok(server.getObject(newId));
+      const manifest = await readManifest(project.root);
+      assert.equal(manifest.entries[newId]?.path, newPath);
+    });
+  }
+
+  it('move refuses to follow a directory linked out of the script root', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'iobsync-outside-'));
+    await fs.symlink(outside, path.join(project.scriptRoot, 'elsewhere'));
+    const t = await makeContext(port, project);
+    try {
+      await assert.rejects(
+        () => move(t.ctx, 'script.js.common.target', 'elsewhere', { yes: true }),
+        UserError,
+      );
+      assert.deepEqual(await fs.readdir(outside), []);
+      assert.ok(server.getObject('script.js.common.target'), 'original must survive');
+    } finally {
+      await t.close();
+      await fs.rm(outside, { recursive: true, force: true });
+    }
   });
 
   it('move aborts and preserves the original when the copy does not match', async () => {

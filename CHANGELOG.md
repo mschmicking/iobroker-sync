@@ -5,6 +5,24 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1](https://github.com/mschmicking/iobroker-sync/compare/v2.0.0...v2.0.1) (2026-12-23)
+
+
+### Fixed
+
+* **sync:** stop watch, rename and move from overwriting unsynced work ([#55](https://github.com/mschmicking/iobroker-sync/issues/55)) ([75d1750](https://github.com/mschmicking/iobroker-sync/commit/75d1750340c3473a82bd67f1b162307d08875a42))
+
+## [2.0.0](https://github.com/mschmicking/iobroker-sync/compare/v1.3.2...v2.0.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** a config whose url contains a username or password (http://user:password@host) is refused. Remove everything between // and @, set "username" instead, and save the password with `iob-sync login`.
+
+### Fixed
+
+* **cli:** refuse passwords in the url and script roots outside the project ([#52](https://github.com/mschmicking/iobroker-sync/issues/52)) ([532bf64](https://github.com/mschmicking/iobroker-sync/commit/532bf6416201c33ed490f5109fdc8e02fca974fb))
+
 ## [1.3.2](https://github.com/mschmicking/iobroker-sync/compare/v1.3.1...v1.3.2) (2026-12-23)
 
 
