@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1](https://github.com/mschmicking/iobroker-sync/compare/v2.0.0...v2.0.1) (2026-12-23)
+
+
+### Fixed
+
+* **sync:** stop watch, rename and move from overwriting unsynced work ([#55](https://github.com/mschmicking/iobroker-sync/issues/55)) ([75d1750](https://github.com/mschmicking/iobroker-sync/commit/75d1750340c3473a82bd67f1b162307d08875a42))
+
 ## [2.0.0](https://github.com/mschmicking/iobroker-sync/compare/v1.3.2...v2.0.0) (2026-12-23)
 
 
