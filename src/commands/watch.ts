@@ -4,16 +4,22 @@
  *
  * Echo suppression is the crux of this file: pushing a script causes the
  * javascript adapter to write `compiled`/`sourceHash` back onto the same object,
- * which produces a second `objectChange` carrying source we already have. We
- * track the hash of what we last pushed per id (and what we last wrote to disk
- * per path) and ignore any event that merely reflects our own last write —
- * otherwise push and pull echo each other forever.
+ * which produces a second `objectChange` carrying source we already have. If
+ * that were pulled, and the resulting file change pushed, the two would echo each
+ * other forever.
+ *
+ * The guard is the manifest's `baseHash`, which every push and pull sets to the
+ * source both sides now hold: a side still equal to it has not changed, so there is
+ * nothing to carry over. Two things make that sound. Events run strictly one at a
+ * time, so none is judged against a baseline another is about to replace. And remote
+ * events only say *that* a script changed; what it contains is read when the event's
+ * turn comes, because by then the copy it carried may be out of date.
  */
 
 import chokidar from 'chokidar';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { CommandContext, IoBrokerObject, ScriptObject } from '../types';
+import { CommandContext, Manifest, ScriptObject } from '../types';
 import { findByPath, loadManifest, saveManifest, upsertEntry } from '../sync/manifest';
 import {
   extensionToEngineType,
@@ -23,6 +29,7 @@ import {
   normalizeSource,
   relPathToId,
 } from '../sync/mapping';
+import { safeWriteFile } from '../sync/safe-path';
 import { matchesPattern } from '../sync/scan';
 
 export interface WatchOptions {
@@ -61,16 +68,32 @@ function matches(value: string, id: string, pattern?: string): boolean {
 }
 
 export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<WatchHandle> {
-  const manifest = await loadManifest(ctx.root, (m) => {
-    ctx.log.warn(m);
-  });
   const debounceMs = opts.debounceMs ?? DEBOUNCE_MS;
-
-  /** Hash of the source we last successfully pushed for a given id (echo suppression). */
-  const lastPushedHash = new Map<string, string>();
-  /** Hash of the source we last wrote to disk for a given relPath (echo suppression). */
-  const lastWrittenHash = new Map<string, string>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let stopped = false;
+
+  /**
+   * Read afresh for every event rather than held in memory: a `push`, `pull` or
+   * `rename` run in another terminal moves the baseline too, and judging by an old one
+   * would misread an edit as "unchanged" — then save the old manifest over the new.
+   */
+  const readManifest = (): Promise<Manifest> =>
+    loadManifest(ctx.root, (m) => {
+      ctx.log.warn(m);
+    });
+
+  let queue: Promise<void> = Promise.resolve();
+  /** Runs `task` once everything queued before it is done. Never rejects. */
+  function enqueue(label: string, task: () => Promise<void>): void {
+    queue = queue.then(async () => {
+      if (stopped) return;
+      try {
+        await task();
+      } catch (err) {
+        ctx.log.error(`${label}: ${(err as Error).message}`);
+      }
+    });
+  }
 
   async function pushFile(relPath: string): Promise<void> {
     const abs = path.join(ctx.scriptRoot, relPath);
@@ -85,11 +108,6 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
     const localSource = normalizeSource(raw);
     const localHash = hashSource(localSource);
 
-    if (lastWrittenHash.get(relPath) === localHash) {
-      // This is our own write from applying a remote change; not a real edit.
-      return;
-    }
-
     const engineType = extensionToEngineType(relPath);
     if (!engineType) return;
     if (!matches(relPath, relPathToId(relPath), opts.pattern)) return;
@@ -99,34 +117,36 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
       return;
     }
 
+    const manifest = await readManifest();
     const entry = findByPath(manifest, relPath);
+    if (localHash === entry?.baseHash) {
+      // Unchanged since the last sync: our own write from a pull, or a save without an
+      // edit. Pushing it anyway would revert whatever changed on the server meanwhile.
+      return;
+    }
     const id = entry ? entry.id : relPathToId(relPath);
 
     const remoteScript = await ctx.objects.getScript(id);
     const remoteHash = remoteScript ? hashSource(remoteScript.common.source ?? '') : undefined;
 
-    if (entry && remoteScript && remoteHash !== undefined) {
-      const baseHash = entry.baseHash;
-      const localChanged = localHash !== baseHash;
-      const remoteChanged = remoteHash !== baseHash;
-      if (localChanged && remoteChanged && localHash !== remoteHash) {
-        ctx.log.warn(
-          `${relPath}: conflict with remote changes; not pushing. Resolve with diff/pull --force.`,
-        );
-        return;
-      }
+    // The local side has changed, so any remote change is a conflict. Without a manifest
+    // entry there is no baseline, and `undefined` differs from every hash — so a file
+    // that merely shares its id with a script already on the server counts as changed on
+    // both sides. That is deliberate: nothing records that the two are related, and
+    // pushing would replace a live script nobody has looked at.
+    if (remoteHash !== undefined && remoteHash !== localHash && remoteHash !== entry?.baseHash) {
+      ctx.log.warn(
+        entry
+          ? `${relPath}: conflict with remote changes; not pushing. Resolve with diff/pull --force.`
+          : `${relPath}: conflict — "${id}" already exists on the server and was never synced with this file; not pushing. Resolve with pull --force or push --force.`,
+      );
+      return;
     }
 
     if (ctx.dryRun) {
       ctx.log.result(`push  ${relPath} (dry-run)`);
       return;
     }
-
-    // Recorded *before* the write, not after: the adapter's echo can arrive while
-    // extendScript is still in flight, and a hash set afterwards would miss it. A
-    // failed push then leaves one stale entry, which at worst suppresses a single
-    // remote change carrying exactly this source — far cheaper than a spurious pull.
-    lastPushedHash.set(id, localHash);
 
     try {
       if (remoteScript) {
@@ -180,27 +200,27 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
       relPath,
       setTimeout(() => {
         debounceTimers.delete(relPath);
-        pushFile(relPath).catch((err: unknown) => {
-          ctx.log.error(`${relPath}: ${(err as Error).message}`);
-        });
+        enqueue(relPath, () => pushFile(relPath));
       }, debounceMs),
     );
   }
 
-  async function applyRemoteChange(id: string, obj: IoBrokerObject | null): Promise<void> {
-    if (obj?.type !== 'script') return;
+  async function applyRemoteChange(id: string): Promise<void> {
+    const obj = await ctx.objects.getScript(id);
+    if (!obj) return; // deleted, or never a script; watch does not delete local files
 
     const engineType = obj.common.engineType ?? '';
     const source = normalizeSource(obj.common.source ?? '');
     const remoteHash = hashSource(source);
 
-    if (lastPushedHash.get(id) === remoteHash) {
-      // Echo of our own push (either the immediate write or the adapter's
-      // subsequent compiled/sourceHash update, both carrying the same source).
+    const manifest = await readManifest();
+    const entry = manifest.entries[id];
+    if (remoteHash === entry?.baseHash) {
+      // The source has not changed since the last sync: the echo of our own push, the
+      // adapter's compiled/sourceHash update after it, or a change to another field.
       return;
     }
 
-    const entry = manifest.entries[id];
     const relPath = entry ? entry.path : idToRelPath(id, engineType);
     if (!matches(relPath, id, opts.pattern)) return;
 
@@ -216,19 +236,20 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
     try {
       const localRaw = await fs.readFile(abs, 'utf8');
       localHash = hashSource(normalizeSource(localRaw));
-    } catch {
+    } catch (err) {
+      // Only a missing file is free to be written. One that exists but cannot be read
+      // may hold work we would be destroying unseen.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       localHash = undefined;
     }
 
-    const baseHash = entry?.baseHash;
-    if (
-      localHash !== undefined &&
-      baseHash !== undefined &&
-      localHash !== baseHash &&
-      localHash !== remoteHash
-    ) {
+    // As in pushFile: no manifest entry means no baseline, so a file that was already
+    // sitting at this path is a conflict rather than something to write over.
+    if (localHash !== undefined && localHash !== entry?.baseHash && localHash !== remoteHash) {
       ctx.log.warn(
-        `${relPath}: remote changed but local also has unsaved changes; not overwriting (conflict).`,
+        entry
+          ? `${relPath}: remote changed but local also has unsaved changes; not overwriting (conflict).`
+          : `${relPath}: remote changed but a local file that was never synced is already there; not overwriting (conflict).`,
       );
       return;
     }
@@ -238,9 +259,7 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
       return;
     }
 
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, source, 'utf8');
-    lastWrittenHash.set(relPath, remoteHash);
+    await safeWriteFile(ctx.scriptRoot, relPath, source);
 
     upsertEntry(manifest, {
       id,
@@ -279,9 +298,8 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
   let subscribed = false;
   if (opts.pull) {
     await ctx.socket.subscribeObjects(SCRIPT_PATTERN, (id, obj) => {
-      applyRemoteChange(id, obj).catch((err: unknown) => {
-        ctx.log.error(`${id}: ${(err as Error).message}`);
-      });
+      if (obj?.type !== 'script') return;
+      enqueue(id, () => applyRemoteChange(id));
     });
     subscribed = true;
   }
@@ -290,7 +308,6 @@ export async function watch(ctx: CommandContext, opts: WatchOptions): Promise<Wa
     `Watching "${ctx.scriptRoot}" for changes${opts.pull ? ' (pulling remote changes too)' : ''}.`,
   );
 
-  let stopped = false;
   async function stop(): Promise<void> {
     if (stopped) return;
     stopped = true;

@@ -1,8 +1,9 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { CommandContext, UserError, ScriptObject } from '../types';
+import { CommandContext, ManifestEntry, UserError, ScriptObject } from '../types';
 import { idToRelPath, normalizeSource } from '../sync/mapping';
 import { loadManifest, saveManifest, removeEntry, upsertEntry } from '../sync/manifest';
+import { assertWritablePath } from '../sync/safe-path';
 import { backupObject, cleanUpScriptMarkers } from './remove';
 
 /**
@@ -67,6 +68,101 @@ export async function copyVerifyAndDelete(
   await cleanUpScriptMarkers(ctx, original._id);
 }
 
+/** True when both paths name the same file, as `garage.ts` and `Garage.ts` do on macOS. */
+async function isSameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const [statA, statB] = await Promise.all([fs.lstat(a), fs.lstat(b)]);
+    return statA.ino === statB.ino && statA.dev === statB.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Refuses when following `id` to `newId` locally would land on a file that is already
+ * there. `fs.rename` replaces its target without a word, and that file may be work that
+ * was never pushed. Returns the paths to move, or undefined if the script is untracked.
+ */
+async function resolveLocalMove(
+  ctx: CommandContext,
+  entry: ManifestEntry | undefined,
+  newId: string,
+): Promise<{ from: string; to: string; newRelPath: string } | undefined> {
+  if (!entry) return undefined;
+
+  const newRelPath = idToRelPath(newId, entry.engineType);
+  const from = path.join(ctx.scriptRoot, entry.path);
+  const to = await assertWritablePath(ctx.scriptRoot, newRelPath);
+
+  let occupied = true;
+  try {
+    await fs.lstat(to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    occupied = false;
+  }
+  if (occupied && !(await isSameFile(from, to))) {
+    throw new UserError(
+      `A local file already exists at "${newRelPath}".`,
+      'It would be overwritten. Move it out of the way or pick a different target.',
+    );
+  }
+  return { from, to, newRelPath };
+}
+
+/**
+ * Pre-flight for `rename` and `move`. Must run before anything is written to the server:
+ * afterwards the original is gone, and refusing would leave the job half done.
+ */
+export async function assertLocalTargetFree(
+  ctx: CommandContext,
+  id: string,
+  newId: string,
+): Promise<void> {
+  const manifest = await loadManifest(ctx.root);
+  await resolveLocalMove(ctx, manifest.entries[id], newId);
+}
+
+/** Moves the local file along with its script and re-keys the manifest entry. */
+export async function relocateLocalFile(
+  ctx: CommandContext,
+  id: string,
+  newId: string,
+): Promise<void> {
+  const manifest = await loadManifest(ctx.root, (m) => {
+    ctx.log.warn(m);
+  });
+  const entry = manifest.entries[id];
+  if (!entry) return;
+
+  // Where the script's file really is. If it cannot be moved it stays put, and the
+  // manifest has to keep saying so: pointing the entry at the new path regardless would
+  // tie the script to whatever file is in the way, and the next push would upload that.
+  let relPath = entry.path;
+  try {
+    // Checked again, not just in the pre-flight: the server round trips in between are
+    // long enough for an editor to have saved something there.
+    const target = await resolveLocalMove(ctx, entry, newId);
+    if (target) {
+      try {
+        await fs.mkdir(path.dirname(target.to), { recursive: true });
+        await fs.rename(target.from, target.to);
+        ctx.log.result(`moved    ${entry.path} -> ${target.newRelPath}`);
+      } catch (err) {
+        // No local copy to move; the script simply lives at the new path from now on.
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      relPath = target.newRelPath;
+    }
+  } catch (err) {
+    ctx.log.warn(`Could not move local file, it stays at ${entry.path}: ${(err as Error).message}`);
+  }
+
+  removeEntry(manifest, id);
+  upsertEntry(manifest, { ...entry, id: newId, path: relPath });
+  await saveManifest(ctx.root, manifest);
+}
+
 export async function rename(
   ctx: CommandContext,
   id: string,
@@ -95,6 +191,7 @@ export async function rename(
   if (await ctx.objects.getScript(newId)) {
     throw new UserError(`Script "${newId}" already exists.`, 'Pick a different name.');
   }
+  await assertLocalTargetFree(ctx, id, newId);
 
   if (!opts.yes) {
     ctx.log.info(`Would copy   ${id}`);
@@ -112,27 +209,5 @@ export async function rename(
   await copyVerifyAndDelete(ctx, original, newId);
   ctx.log.result(`rename   ${id} -> ${newId}`);
 
-  const manifest = await loadManifest(ctx.root, (m) => {
-    ctx.log.warn(m);
-  });
-  const entry = manifest.entries[id];
-  if (entry) {
-    const oldLocalPath = path.join(ctx.scriptRoot, entry.path);
-    const newRelPath = idToRelPath(newId, entry.engineType);
-    const newLocalPath = path.join(ctx.scriptRoot, newRelPath);
-
-    try {
-      await fs.mkdir(path.dirname(newLocalPath), { recursive: true });
-      await fs.rename(oldLocalPath, newLocalPath);
-      ctx.log.result(`moved    ${entry.path} -> ${newRelPath}`);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        ctx.log.warn(`Could not move local file: ${(err as Error).message}`);
-      }
-    }
-
-    removeEntry(manifest, id);
-    upsertEntry(manifest, { ...entry, id: newId, path: newRelPath });
-    await saveManifest(ctx.root, manifest);
-  }
+  await relocateLocalFile(ctx, id, newId);
 }

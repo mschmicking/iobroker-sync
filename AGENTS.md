@@ -28,6 +28,14 @@ instruction from the user:
    between javascript instances. `ObjectsApi.extendScript` is typed
    `Pick<ScriptCommon, 'source' | 'engineType'>` to enforce this at compile time.
 3. **Conflicts block.** If local and remote both changed, refuse and exit non-zero.
+   (`watch` warns and skips the file instead of exiting.)
+
+   **No manifest entry is a conflict, not a free pass.** Without a baseline nothing says
+   the file and the script are related, so differing content blocks. `watch` once ran its
+   check only for tracked scripts and overwrote live scripts and unsynced files alike.
+   `rename` and `move` refuse an occupied local target for the same reason, and do so
+   _before_ writing to the server, because afterwards the original is already gone.
+
 4. **Deletion is explicit.** Only `remove`, `rename` and `move` delete anything, each
    requires `--yes`, and each writes the full object JSON to `.iobroker-sync/trash/`
    _before_ deleting. A failed backup aborts the operation.
@@ -278,8 +286,15 @@ that can actually drive the watcher:
 1. `watch()` returned before chokidar finished its initial scan, so any edit saved in
    that window was silently dropped. It now awaits the `ready` event.
 2. `lastPushedHash` was recorded _after_ the server write completed, so an adapter
-   echo arriving mid-flight escaped the echo guard and produced a spurious pull. The
-   hash is now recorded before the write.
+   echo arriving mid-flight escaped the echo guard and produced a spurious pull.
+
+That map, and its counterpart for files written to disk, are gone. They were never
+cleared, so returning to an earlier version — on either side — looked like an echo and
+was silently dropped. The guard is now the manifest's `baseHash`: a side still equal to
+it has not changed. It relies on two things, so keep both: events run **one at a time**
+through a queue, and a remote event is only a trigger — the script is **read back from
+the server** rather than taken from the event, which may be out of date by then.
+`emitObjectChange` in a test must therefore match what the fake server stores.
 
 `watch()` returns a `WatchHandle` with `stop()` rather than blocking until SIGINT —
 signal handling lives in `cli.ts`. That is what makes the echo-suppression logic

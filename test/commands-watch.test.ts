@@ -14,12 +14,15 @@
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { FakeAdminServer } from './fake-server';
 import {
   TempProject,
+  TestContext,
   entryFor,
   makeContext,
   makeTempProject,
@@ -110,6 +113,38 @@ describe('watch', () => {
     project = await makeTempProject();
   });
 
+  /** Changes the script on the server as Admin would: stored first, then announced. */
+  function editRemotely(source: string, overrides: Partial<ScriptObject['common']> = {}): void {
+    const obj = script(source, overrides);
+    server.seed([obj]);
+    server.emitObjectChange(ID, obj);
+  }
+
+  /** Local file, manifest and server all agree on SOURCE_A. */
+  async function syncedAtA(): Promise<void> {
+    await writeLocal(project, REL, SOURCE_A);
+    await writeManifest(project.root, [entryFor(ID, REL, 'TypeScript/ts', SOURCE_A)]);
+  }
+
+  /** Runs `body` against a live watch and always shuts it down again. */
+  async function watching(
+    opts: { pull?: boolean; debounceMs: number },
+    body: (t: TestContext) => Promise<void>,
+  ): Promise<void> {
+    const t = await makeContext(port, project);
+    const handle = await watch(t.ctx, opts);
+    try {
+      await body(t);
+    } finally {
+      await handle.stop();
+      await t.close();
+    }
+  }
+
+  function remoteSource(): string | undefined {
+    return (server.getObject(ID) as ScriptObject | null)?.common.source;
+  }
+
   it('pushes a local edit', async () => {
     await writeLocal(project, REL, SOURCE_A);
     await writeManifest(project.root, [entryFor(ID, REL, 'TypeScript/ts', SOURCE_A)]);
@@ -143,13 +178,10 @@ describe('watch', () => {
 
       // What the javascript adapter does after a push: same source, plus the
       // fields it manages itself.
-      server.emitObjectChange(
-        ID,
-        script(SOURCE_B, {
-          sourceHash: 'recomputed-by-the-adapter',
-          compiled: 'var b = 1;',
-        }),
-      );
+      editRemotely(SOURCE_B, {
+        sourceHash: 'recomputed-by-the-adapter',
+        compiled: 'var b = 1;',
+      });
       await settle();
 
       assert.deepEqual(
@@ -207,7 +239,7 @@ describe('watch', () => {
     const t = await makeContext(port, project);
     const handle = await watch(t.ctx, { pull: true, debounceMs: DEBOUNCE });
     try {
-      server.emitObjectChange(ID, script(SOURCE_C));
+      editRemotely(SOURCE_C);
 
       // Wait for the `pull` line, not for the file: watch writes the file, saves the
       // manifest and logs last (`applyRemote` in commands/watch.ts), so waiting on the
@@ -236,7 +268,7 @@ describe('watch', () => {
     const t = await makeContext(port, project);
     const handle = await watch(t.ctx, { pull: true, debounceMs: DEBOUNCE });
     try {
-      server.emitObjectChange(ID, script(SOURCE_C));
+      editRemotely(SOURCE_C);
 
       await waitFor(
         () => t.captured.warn.some((w) => w.includes('conflict')),
@@ -247,6 +279,182 @@ describe('watch', () => {
       await handle.stop();
       await t.close();
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // Going back to an earlier version. Echo suppression used to remember the last
+  // source per direction and never forget it, so a revert passed for an echo.
+  // -------------------------------------------------------------------------
+
+  it('pushes a local revert to a version that was pulled earlier', async () => {
+    await syncedAtA();
+
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      const { result, warn } = t.captured;
+      editRemotely(SOURCE_B);
+      await waitFor(() => result.length === 1, 'the pull');
+      await settle();
+      await writeLocal(project, REL, SOURCE_C);
+      await waitFor(() => result.length === 2, 'the push');
+      await settle();
+      await writeLocal(project, REL, SOURCE_B);
+      await waitFor(() => result.length === 3, 'the revert to be pushed');
+      await settle();
+
+      assert.equal(remoteSource(), SOURCE_B);
+      assert.deepEqual(
+        result.map((l) => l.split(' ')[0]),
+        ['pull', 'push', 'push'],
+        'and nothing may echo back',
+      );
+      assert.deepEqual(warn, []);
+    });
+  });
+
+  it('--pull applies a remote revert to a version that was pushed earlier', async () => {
+    await syncedAtA();
+
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      const { result, warn } = t.captured;
+      await writeLocal(project, REL, SOURCE_B);
+      await waitFor(() => result.length === 1, 'the push');
+      editRemotely(SOURCE_C);
+      await waitFor(() => result.length === 2, 'the pull');
+      await settle();
+      editRemotely(SOURCE_B);
+      await waitFor(() => result.length === 3, 'the revert to be pulled');
+      await settle();
+
+      assert.equal(await readLocal(project, REL), SOURCE_B);
+      assert.deepEqual(
+        result.map((l) => l.split(' ')[0]),
+        ['push', 'pull', 'pull'],
+        'and nothing may echo back',
+      );
+      assert.deepEqual(warn, []);
+    });
+  });
+
+  it('does not push a save without changes over a newer remote version', async () => {
+    await syncedAtA();
+    server.seed([script(SOURCE_B)]);
+
+    await watching({ debounceMs: DEBOUNCE }, async (t) => {
+      await writeLocal(project, REL, SOURCE_A);
+      // A second file proves the watcher was alive and got past the first one: events
+      // are handled in order, so by the time this is pushed the save was dealt with.
+      await delay(50);
+      await writeLocal(project, 'common/fresh.ts', SOURCE_C);
+      await waitFor(() => pushLines(t.captured.result).length >= 1, 'the second push');
+
+      assert.equal(remoteSource(), SOURCE_B, 'the newer remote version must survive');
+      assert.deepEqual(pushLines(t.captured.result), ['push  common/fresh.ts']);
+    });
+  });
+
+  it('ignores a remote event that is out of date by the time it is handled', async () => {
+    await syncedAtA();
+
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      // The adapter writes to the old version while our push is still in flight.
+      server.delayCommand('extendObject', 200);
+      await writeLocal(project, REL, SOURCE_B);
+      await delay(DEBOUNCE + 100);
+      server.emitObjectChange(ID, script(SOURCE_A, { compiled: 'var a = 1;' }));
+      await waitFor(() => pushLines(t.captured.result).length >= 1, 'the push to complete');
+      await settle();
+
+      assert.equal(await readLocal(project, REL), SOURCE_B, 'the edit must stay on disk');
+      assert.equal(remoteSource(), SOURCE_B);
+      assert.deepEqual(t.captured.result, [`push  ${REL}`]);
+      assert.deepEqual(t.captured.warn, [], 'and it is no conflict either');
+    });
+  });
+
+  it('picks up a baseline that another command moved while watching', async () => {
+    await syncedAtA();
+
+    await watching({ debounceMs: DEBOUNCE }, async (t) => {
+      // What `iob-sync push` in a second terminal leaves behind.
+      server.seed([script(SOURCE_B)]);
+      await writeManifest(project.root, [entryFor(ID, REL, 'TypeScript/ts', SOURCE_B)]);
+
+      await writeLocal(project, REL, SOURCE_C);
+      await waitFor(() => t.captured.all.some((l) => l.includes(REL)), 'the edit to be handled');
+
+      assert.deepEqual(t.captured.warn, []);
+      assert.equal(remoteSource(), SOURCE_C);
+    });
+  });
+
+  // The next five have no manifest entry, hence no baseline. Both directions used to
+  // skip the conflict check entirely in that case and overwrite whatever was there.
+
+  it('does not push an untracked file over an existing remote script', async () => {
+    await watching({ debounceMs: DEBOUNCE }, async (t) => {
+      await writeLocal(project, REL, SOURCE_B);
+      await waitFor(
+        () => t.captured.warn.some((w) => w.includes('conflict')),
+        'a conflict warning',
+      );
+
+      const obj = server.getObject(ID) as ScriptObject | null;
+      assert.equal(obj?.common.source, SOURCE_A, 'the live script must survive');
+      assert.deepEqual(pushLines(t.captured.result), []);
+      assert.equal((await readManifest(project.root)).entries[ID], undefined);
+    });
+  });
+
+  it('still pushes a brand-new file that has no remote counterpart', async () => {
+    await watching({ debounceMs: DEBOUNCE }, async (t) => {
+      await writeLocal(project, 'common/fresh.ts', SOURCE_B);
+      await waitFor(() => pushLines(t.captured.result).length >= 1, 'the push to complete');
+
+      const obj = server.getObject('script.js.common.fresh') as ScriptObject | null;
+      assert.equal(obj?.common.source, SOURCE_B);
+      assert.equal(obj?.common.enabled, false, 'new scripts are created stopped');
+    });
+  });
+
+  it('--pull does not overwrite an untracked local file', async () => {
+    await writeLocal(project, REL, SOURCE_B);
+
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      editRemotely(SOURCE_C);
+      await waitFor(
+        () => t.captured.warn.some((w) => w.includes('conflict')),
+        'a conflict warning',
+      );
+
+      assert.equal(await readLocal(project, REL), SOURCE_B, 'unsynced work must survive');
+      assert.equal((await readManifest(project.root)).entries[ID], undefined);
+    });
+  });
+
+  it('--pull still creates a file for a script that is new on the server', async () => {
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      editRemotely(SOURCE_C);
+      await waitFor(
+        () => t.captured.result.some((l) => l.startsWith('pull')),
+        'the remote change to be pulled',
+      );
+      assert.equal(await readLocal(project, REL), SOURCE_C);
+    });
+  });
+
+  it('--pull refuses to write through a directory linked out of the script root', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'iobsync-outside-'));
+    await fs.symlink(outside, path.join(project.scriptRoot, 'common'));
+
+    await watching({ pull: true, debounceMs: DEBOUNCE }, async (t) => {
+      editRemotely(SOURCE_C);
+      await waitFor(
+        () => t.captured.error.some((e) => e.includes('outside the script root')),
+        'the refusal',
+      );
+      assert.deepEqual(await fs.readdir(outside), [], 'nothing may be written outside');
+    });
+    await fs.rm(outside, { recursive: true, force: true });
   });
 
   it('--dry-run reports but does not touch the server', async () => {

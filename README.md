@@ -149,6 +149,9 @@ This tool talks to a live home-automation system, and is deliberately conservati
 - **Conflicts block.** A manifest records the hash at last sync, so "you changed it",
   "the server changed it" and "both changed" are distinguished; the last refuses without
   `--force`.
+- **Files that were never synced count as conflicts too.** `watch` will not push one over
+  a script that already exists on the server, or pull over one; `rename` and `move` refuse
+  if a local file is already at the target.
 - **Deletion is always explicit.** Only `remove`, `rename` and `move` delete anything,
   all require `--yes`, and each writes the full object to `.iobroker-sync/trash/` first.
 - **`backup` gives you a restore point**, storing each full object as well as the source

@@ -122,14 +122,11 @@ async function assertParentDirWithinRoot(root: string, absPath: string): Promise
 }
 
 /**
- * Writes a file inside `root`, refusing anything that escapes the tree either by
- * path traversal or by following a symlink.
+ * Resolves `relPath` for writing, refusing anything that escapes the tree either by
+ * path traversal or by following a symlink. Touches nothing, so a caller whose write is
+ * only one step of a larger operation can check before starting it.
  */
-export async function safeWriteFile(
-  root: string,
-  relPath: string,
-  content: string,
-): Promise<string> {
+export async function assertWritablePath(root: string, relPath: string): Promise<string> {
   const abs = resolveWithinRoot(root, relPath);
 
   if (await isSymlink(abs)) {
@@ -140,6 +137,16 @@ export async function safeWriteFile(
   }
   await assertRealpathWithinRoot(root, abs);
   await assertParentDirWithinRoot(root, abs);
+  return abs;
+}
+
+/** Writes a file inside `root`, subject to the checks in `assertWritablePath`. */
+export async function safeWriteFile(
+  root: string,
+  relPath: string,
+  content: string,
+): Promise<string> {
+  const abs = await assertWritablePath(root, relPath);
 
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await fs.writeFile(abs, content, 'utf8');

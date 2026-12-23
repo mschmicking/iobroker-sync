@@ -1,9 +1,11 @@
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { CommandContext, UserError } from '../types';
-import { idToRelPath } from '../sync/mapping';
-import { loadManifest, saveManifest, removeEntry, upsertEntry } from '../sync/manifest';
-import { copyVerifyAndDelete, sanitizeSegment } from './rename';
+import {
+  assertLocalTargetFree,
+  copyVerifyAndDelete,
+  relocateLocalFile,
+  sanitizeSegment,
+} from './rename';
 
 /**
  * Converts a local folder path to an ioBroker id prefix.
@@ -64,6 +66,7 @@ export async function move(
       'Move it elsewhere or rename it first.',
     );
   }
+  await assertLocalTargetFree(ctx, id, newId);
 
   if (!opts.yes) {
     ctx.log.info(`Would copy   ${id}`);
@@ -86,27 +89,5 @@ export async function move(
   await copyVerifyAndDelete(ctx, original, newId);
   ctx.log.result(`move     ${id} -> ${newId}`);
 
-  const manifest = await loadManifest(ctx.root, (m) => {
-    ctx.log.warn(m);
-  });
-  const entry = manifest.entries[id];
-  if (entry) {
-    const oldLocalPath = path.join(ctx.scriptRoot, entry.path);
-    const newRelPath = idToRelPath(newId, entry.engineType);
-    const newLocalPath = path.join(ctx.scriptRoot, newRelPath);
-
-    try {
-      await fs.mkdir(path.dirname(newLocalPath), { recursive: true });
-      await fs.rename(oldLocalPath, newLocalPath);
-      ctx.log.result(`moved    ${entry.path} -> ${newRelPath}`);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        ctx.log.warn(`Could not move local file: ${(err as Error).message}`);
-      }
-    }
-
-    removeEntry(manifest, id);
-    upsertEntry(manifest, { ...entry, id: newId, path: newRelPath });
-    await saveManifest(ctx.root, manifest);
-  }
+  await relocateLocalFile(ctx, id, newId);
 }
